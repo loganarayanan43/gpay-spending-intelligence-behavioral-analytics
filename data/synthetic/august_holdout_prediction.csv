@@ -1,0 +1,2 @@
+forecast_kind,metric,origin_month,target_month,method,method_version,training_cutoff,prediction_inr,lower_bound_inr,upper_bound_inr,interval_level,interval_status,interval_method,calibration_count,actual_inr,evaluation_status,is_synthetic
+HOLDOUT,accepted_cash_outflow,2026-07-01,2026-08-01,AVERAGE_3,SYNTH_DEMO_V1,2026-07-31,52233.35,24941.46,79525.24,0.80,EXPERIMENTAL,EMPIRICAL_PRIOR_ABSOLUTE_ERRORS_DEMO,12,,AWAITING_ACTUALS,TRUE
