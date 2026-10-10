@@ -1,0 +1,516 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "searchMethod": "query",
+        "queryString": "mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' and trashed = false",
+        "limit": 100,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "value": "REPLACE_WITH_SYNTHETIC_XLSX_FOLDER_ID",
+            "mode": "id"
+          }
+        },
+        "options": {
+          "fields": [
+            "mimeType",
+            "id",
+            "name"
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        -208,
+        -192
+      ],
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Search files and folders",
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "readAsString": true
+        }
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        -208,
+        352
+      ],
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Extract from File",
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.id }}",
+          "mode": "id"
+        },
+        "options": {
+          "fileName": "Synthetic_Statement"
+        }
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        -208,
+        160
+      ],
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Download file",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rowCounts = new Map();\n\nreturn $input.all().map((item, index) => {\n  if (!item.json || Object.keys(item.json).length === 0) {\n  throw new Error('Excel extraction returned an empty record');\n}\n  const file = $('Search files and folders').itemMatching(index).json;\n\n  if (!file.id || !file.name) {\n    throw new Error(`Missing source file metadata for input item ${index}`);\n  }\n\n  const rowNumber = (rowCounts.get(file.id) ?? 0) + 1;\n  rowCounts.set(file.id, rowNumber);\n\n  return {\n    json: {\n      source_file_id: file.id,\n      source_file: file.name,\n      source_row_sequence: rowNumber,\n      raw_row: item.json\n    },\n    pairedItem: { item: index }\n  };\n});;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        528
+      ],
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "Attach Source Metadata",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse transactions only. No classification or deduplication.\nconst layout = {\n  dateColumns: ['__EMPTY', 'Google pay', 'Google pay\\r'],\n  detailsColumn: '__EMPTY_1',\n};\n\nconst output = [];\nlet pending = null;\nlet currentFile = null;\nlet lastSequence = 0;\nconst seenFiles = new Set();\nconst text = value => String(value ?? '').trim();\n\nfunction flush() {\n  if (!pending) return;\n\n  output.push({\n    json: pending.data,\n    pairedItem: pending.links,\n  });\n\n  pending = null;\n}\n\nfunction begin(source, issues = []) {\n  pending = {\n    data: {\n      source_file_id: source.source_file_id,\n      source_file: source.source_file,\n      source_row_start: source.source_row_sequence,\n      source_row_end: source.source_row_sequence,\n      transaction_date: null,\n      transaction_type: null,\n      counterparty_name: null,\n      amount: null,\n      amount_raw: null,\n      upi_transaction_id: null,\n      bank_details: null,\n      parse_issues: issues,\n      source_rows: [],\n    },\n    links: [],\n  };\n}\n\nfunction append(source, index, rowText) {\n  const tx = pending.data;\n\n  tx.source_row_end = source.source_row_sequence;\n  tx.source_rows.push({\n    sequence: source.source_row_sequence,\n    raw_row: source.raw_row,\n  });\n\n  pending.links.push({ item: index });\n\n  const ids = [\n    ...rowText.matchAll(\n      /UPI Transaction ID\\s*:\\s*([^\\s]+)/gi\n    ),\n  ].map(match => match[1]);\n\n  for (const id of ids) {\n    if (\n      tx.upi_transaction_id &&\n      tx.upi_transaction_id !== id\n    ) {\n      tx.parse_issues.push('CONFLICTING_UPI_IDS');\n    } else {\n      tx.upi_transaction_id = id;\n    }\n  }\n\n  const bankLines = rowText\n    .split('\\n')\n    .map(text)\n    .filter(line => /^Paid (?:by|to)\\s+/i.test(line));\n\n  // Exclude the outgoing counterparty line from bank details.\n  if (\n    /^Paid to\\b/i.test(\n      text(source.raw_row[layout.detailsColumn])\n    )\n  ) {\n    bankLines.shift();\n  }\n\n  for (const line of bankLines) {\n    const value = line.replace(/^Paid (?:by|to)\\s+/i, '');\n\n    if (tx.bank_details && tx.bank_details !== value) {\n      tx.parse_issues.push('CONFLICTING_BANK_DETAILS');\n    } else {\n      tx.bank_details = value;\n    }\n  }\n}\n\nfunction readAmount(row, dateKey, tx) {\n  const cells = Object.entries(row)\n    .filter(([key, value]) =>\n      key !== dateKey &&\n      key !== layout.detailsColumn &&\n      text(value) !== ''\n    )\n    .map(([, value]) => value);\n\n  tx.amount_raw = cells;\n\n  const values = [\n    ...new Set(\n      cells.map(value =>\n        text(value).replace(/^₹\\s*/, '')\n      )\n    ),\n  ];\n\n  if (!values.length) return;\n\n  if (values.length !== 1) {\n    tx.parse_issues.push('AMBIGUOUS_AMOUNT');\n    return;\n  }\n\n  // Accept ungrouped, Indian-grouped and international-grouped amounts.\n  const amountPattern =\n    /^-?(?:\\d+|\\d{1,3}(?:,\\d{3})+|\\d{1,2}(?:,\\d{2})*,\\d{3})(?:\\.\\d{1,2})?$/;\n\n  if (!amountPattern.test(values[0])) {\n    tx.parse_issues.push('UNPARSEABLE_AMOUNT');\n    return;\n  }\n\n  const amount = Number(values[0].replace(/,/g, ''));\n\n  if (\n    !Number.isFinite(amount) ||\n    Math.abs(amount) > Number.MAX_SAFE_INTEGER / 100\n  ) {\n    tx.parse_issues.push('AMOUNT_OUT_OF_RANGE');\n    return;\n  }\n\n  tx.amount = amount;\n}\n\nfor (const [index, item] of $input.all().entries()) {\n  const source = item.json;\n\n  if (\n    !source.source_file_id ||\n    !source.source_file ||\n    !source.raw_row\n  ) {\n    throw new Error(\n      `Missing source metadata at input ${index}`\n    );\n  }\n\n  if (source.source_file_id !== currentFile) {\n    flush();\n\n    if (seenFiles.has(source.source_file_id)) {\n      throw new Error('File rows are interleaved');\n    }\n\n    currentFile = source.source_file_id;\n    seenFiles.add(currentFile);\n    lastSequence = 0;\n  }\n\n  if (source.source_row_sequence !== lastSequence + 1) {\n    throw new Error(\n      `Non-contiguous source sequence at input ${index}`\n    );\n  }\n\n  lastSequence = source.source_row_sequence;\n\n  const row = source.raw_row;\n\n  const rowText = Object.values(row)\n    .map(text)\n    .filter(Boolean)\n    .join('\\n');\n\n  const details = text(row[layout.detailsColumn]);\n\n  const dateKey = layout.dateColumns.find(\n    key => Object.hasOwn(row, key)\n  );\n\n  const dateText = text(row[dateKey]);\n\n  const isStart =\n    /^(Paid to|Received from)\\b/i.test(details);\n\n  const hasId =\n    /UPI Transaction ID/i.test(rowText);\n\n  if (isStart) {\n    flush();\n    begin(source);\n\n    const tx = pending.data;\n\n    tx.transaction_date =\n      dateText.match(\n        /^\\d{1,2}\\s+[A-Za-z]{3},\\s*\\d{4}\\b/\n      )?.[0] ?? (dateText || null);\n\n    tx.transaction_type =\n      /^Received from\\b/i.test(details)\n        ? 'Received'\n        : 'Sent';\n\n    tx.counterparty_name = details\n      .split(/UPI Transaction ID\\s*:|\\n\\s*Paid by\\b/i)[0]\n      .replace(/^(Paid to|Received from)\\s*/i, '')\n      .replace(/\\s+/g, ' ')\n      .trim() || null;\n\n    readAmount(row, dateKey, tx);\n    append(source, index, rowText);\n\n  } else if (hasId) {\n    if (!pending || pending.data.upi_transaction_id) {\n      flush();\n      begin(source, ['ORPHAN_UPI_ROW']);\n    }\n\n    append(source, index, rowText);\n\n  } else if (/^Paid (?:by|to)\\b/i.test(rowText)) {\n    if (!pending) {\n      begin(source, ['ORPHAN_BANK_ROW']);\n    }\n\n    append(source, index, rowText);\n\n  } else {\n    // Metadata cannot supply transaction details.\n    flush();\n\n    const isMetadata =\n      !rowText ||\n      /^(?:Transaction statement\\b|Date & time\\b|Note:|Google pay\\b|Page \\d+ of \\d+\\b)/i.test(rowText) ||\n      /^\\d{10}(?:,\\s*[^\\s@]+@[^\\s@]+)?$/.test(rowText) ||\n      /^[^\\s@]+@[^\\s@]+$/.test(rowText) ||\n      /^\\d{1,2} [A-Za-z]+ \\d{4} - \\d{1,2} [A-Za-z]+ \\d{4}(?:\\n|$)/.test(rowText);\n\n    if (!isMetadata) {\n      begin(source, ['UNRECOGNIZED_ROW']);\n      append(source, index, rowText);\n      flush();\n    }\n  }\n}\n\nflush();\n\nif (output.length === 0) {\n  throw new Error(\n    'No transaction records were parsed. Check the statement contents and Excel layout.'\n  );\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        704
+      ],
+      "id": "00000000-0000-4000-8000-000000000005",
+      "name": "Parse Transactions",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rules = {\n  directions: ['Sent', 'Received'],\n  upiPattern: /^\\d{12}$/,\n};\n\nconst months = [\n  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',\n  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',\n];\n\nconst missing = value =>\n  value === null ||\n  value === undefined ||\n  String(value).trim() === '';\n\nfunction isoDate(value) {\n  if (typeof value !== 'string') return null;\n\n  const match = value.match(\n    /^(\\d{1,2}) ([A-Za-z]{3}), (\\d{4})$/\n  );\n\n  if (!match) return null;\n\n  const day = Number(match[1]);\n  const month = months.indexOf(match[2]) + 1;\n  const year = Number(match[3]);\n\n  if (!month || year < 1) return null;\n\n  const leap =\n    year % 4 === 0 &&\n    (year % 100 !== 0 || year % 400 === 0);\n\n  const daysInMonth = [\n    31, leap ? 29 : 28, 31, 30, 31, 30,\n    31, 31, 30, 31, 30, 31,\n  ];\n\n  if (day < 1 || day > daysInMonth[month - 1]) {\n    return null;\n  }\n\n  return (\n    `${match[3]}-` +\n    `${String(month).padStart(2, '0')}-` +\n    `${String(day).padStart(2, '0')}`\n  );\n}\n\nreturn $input.all().map((item, index) => {\n  const tx = item.json;\n\n  const errors = Array.isArray(tx.parse_issues)\n    ? [...tx.parse_issues]\n    : ['MISSING_PARSE_STATUS'];\n\n  const date = isoDate(tx.transaction_date);\n\n  if (!date) {\n    errors.push(\n      missing(tx.transaction_date)\n        ? 'MISSING_DATE'\n        : 'INVALID_DATE'\n    );\n  }\n\n  if (missing(tx.amount)) {\n    errors.push('MISSING_AMOUNT');\n  } else if (\n    typeof tx.amount !== 'number' ||\n    !Number.isFinite(tx.amount) ||\n    tx.amount <= 0\n  ) {\n    errors.push('INVALID_AMOUNT');\n  }\n\n  if (!rules.directions.includes(tx.transaction_type)) {\n    errors.push('INVALID_DIRECTION');\n  }\n\n  if (missing(tx.upi_transaction_id)) {\n    errors.push('MISSING_UPI_ID');\n  } else if (\n    typeof tx.upi_transaction_id !== 'string' ||\n    !rules.upiPattern.test(tx.upi_transaction_id)\n  ) {\n    errors.push('INVALID_UPI_ID');\n  }\n\n  if (\n    typeof tx.counterparty_name !== 'string' ||\n    !tx.counterparty_name.trim()\n  ) {\n    errors.push('MISSING_COUNTERPARTY');\n  }\n\n  if (\n    missing(tx.source_file_id) ||\n    missing(tx.source_file)\n  ) {\n    errors.push('MISSING_SOURCE');\n  }\n\n  return {\n    json: {\n      ...tx,\n      transaction_date_iso: date,\n      validation_status: errors.length\n        ? 'REJECTED'\n        : 'VALID',\n      validation_errors: [...new Set(errors)],\n    },\n    pairedItem: { item: index },\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        896
+      ],
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "Validate Transactions",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const VERSION = 'A6_v2';\nconst items = $input.all();\nconst rejectedItems = [];\nconst groups = new Map();\n\n// Differences in these fields prevent automatic consolidation.\nconst compareFields = [\n  'transaction_date_iso',\n  'amount',\n  'transaction_type',\n  'counterparty_name_normalised',\n  'entity_type',\n  'category',\n  'classification_method',\n  'classification_rule',\n  'classification_review_required',\n  'classification_version',\n  'cashflow_direction',\n  'outflow_amount',\n  'inflow_amount',\n  'spending_interpretation',\n  'payment_purpose_status',\n  'spending_semantics_version'\n];\n\nfunction normaliseBank(value) {\n  return String(value ?? '')\n    .normalize('NFKC')\n    .toLowerCase()\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfor (const [index, item] of items.entries()) {\n  const tx = item.json;\n\n  // Preserve rejected records for downstream audit.\n  // They must not enter transaction deduplication.\n  if (tx.validation_status === 'REJECTED') {\n    rejectedItems.push({\n      json: {\n        record_kind: 'VALIDATION_REJECT',\n        rejected_transaction: tx\n      },\n      pairedItem: { item: index }\n    });\n\n    continue;\n  }\n\n  if (\n    tx.validation_status !== 'VALID' ||\n    typeof tx.upi_transaction_id !== 'string' ||\n    !/^\\d{12}$/.test(tx.upi_transaction_id)\n  ) {\n    throw new Error(`Invalid transaction at input ${index}`);\n  }\n\n  for (const field of compareFields) {\n    if (tx[field] === undefined || tx[field] === null) {\n      throw new Error(`Missing ${field} at input ${index}`);\n    }\n  }\n\n  if (\n    !tx.source_file_id ||\n    !Number.isInteger(tx.source_row_start) ||\n    !Number.isInteger(tx.source_row_end)\n  ) {\n    throw new Error(`Missing source reference at input ${index}`);\n  }\n\n  if (!groups.has(tx.upi_transaction_id)) {\n    groups.set(tx.upi_transaction_id, []);\n  }\n\n  groups.get(tx.upi_transaction_id).push({\n    tx,\n    inputIndex: index\n  });\n}\n\nconst output = [];\n\nfor (const id of [...groups.keys()].sort()) {\n  const occurrences = groups.get(id);\n\n  // Stable source ordering; this is not a claim of source authority.\n  occurrences.sort((a, b) => {\n    const fileA = a.tx.source_file_id;\n    const fileB = b.tx.source_file_id;\n\n    if (fileA !== fileB) {\n      return fileA < fileB ? -1 : 1;\n    }\n\n    return (\n      a.tx.source_row_start - b.tx.source_row_start ||\n      a.tx.source_row_end - b.tx.source_row_end ||\n      a.inputIndex - b.inputIndex\n    );\n  });\n\n  const conflicts = [];\n\n  for (const field of compareFields) {\n    const values = [\n      ...new Set(\n        occurrences.map(entry => JSON.stringify(entry.tx[field]))\n      )\n    ].map(value => JSON.parse(value));\n\n    if (values.length > 1) {\n      conflicts.push({ field, values });\n    }\n  }\n\n  // Fill missing bank details from an agreeing occurrence.\n  // Different non-empty bank details require review.\n  const bankValues = [\n    ...new Set(\n      occurrences\n        .map(entry => normaliseBank(entry.tx.bank_details))\n        .filter(Boolean)\n    )\n  ];\n\n  if (bankValues.length > 1) {\n    conflicts.push({\n      field: 'bank_details',\n      values: bankValues\n    });\n  }\n\n  const hasConflict = conflicts.length > 0;\n  let canonical = null;\n\n  if (!hasConflict) {\n    const representative = occurrences[0].tx;\n\n    const bankSource = occurrences.find(\n      entry => normaliseBank(entry.tx.bank_details)\n    );\n\n    canonical = {\n      ...representative,\n      bank_details: bankSource\n        ? bankSource.tx.bank_details\n        : null\n    };\n  }\n\n  output.push({\n    json: {\n      upi_transaction_id: id,\n      deduplication_version: VERSION,\n      deduplication_status: hasConflict\n        ? 'CONFLICT'\n        : occurrences.length > 1\n          ? 'CONSOLIDATED'\n          : 'UNIQUE',\n      ready_for_load: !hasConflict,\n      occurrence_count: occurrences.length,\n      extra_occurrence_count: occurrences.length - 1,\n      conflict_fields: conflicts.map(entry => entry.field),\n      conflict_details: conflicts,\n      canonical_transaction: canonical,\n\n      // Preserve every occurrence and its source references.\n      source_occurrences: occurrences.map(entry => ({\n        input_item_index: entry.inputIndex,\n        transaction: entry.tx\n      }))\n    },\n    pairedItem: occurrences.map(entry => ({\n      item: entry.inputIndex\n    }))\n  });\n}\n\n// Count source occurrences, not just deduplicated output groups.\nconst accountedFor = output.reduce(\n  (total, item) => total + item.json.occurrence_count,\n  0\n);\n\nif (accountedFor + rejectedItems.length !== items.length) {\n  throw new Error('Deduplication reconciliation failed');\n}\n\n// Return accepted groups, conflict groups and rejected records.\nreturn [...output, ...rejectedItems];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        1264
+      ],
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "Deduplicate Transactions",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    current_database() AS database_name,\n    current_user AS database_user,\n    COUNT(*) AS v2_table_count\nFROM information_schema.tables\nWHERE table_schema = 'gpay_synthetic_a'\n  AND table_type = 'BASE TABLE';",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        -832,
+        784
+      ],
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "Check V2 Database"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO gpay_synthetic_a.pipeline_runs AS existing (\n    run_id,\n    pipeline_version,\n    expected_counts\n)\nVALUES (\n    $1,\n    'Workflow_A_v2',\n    '{}'::jsonb\n)\nON CONFLICT (run_id)\nDO UPDATE\nSET run_id = existing.run_id\nRETURNING\n    run_id,\n    pipeline_version,\n    status,\n    started_at;",
+        "options": {
+          "queryReplacement": "={{ ['gpay_a:' + $workflow.id + ':' + $execution.id] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        -640,
+        784
+      ],
+      "id": "00000000-0000-4000-8000-000000000009",
+      "name": "Register Pipeline Run"
+    },
+    {
+      "parameters": {
+        "jsCode": "const VERSION = 'A4_v2';\n\n// Preserve punctuation; normalise case and whitespace only.\nconst normalise = value => String(value ?? '')\n  .normalize('NFKC')\n  .toLowerCase()\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nconst friends = new Set(Array.from({length: 30}, (_, i) =>\n  `SYNTH_FRIEND_${String(i + 1).padStart(2, '0')}`\n).map(normalise));\n\nconst family = new Set(Array.from({length: 4}, (_, i) =>\n  `SYNTH_FAMILY_${String(i + 1).padStart(2, '0')}`\n).map(normalise));\n\n// Verified merchant full-name mappings can be added here later.\n// Example structure:\n// { name: 'verified full name', category: 'Food & Dining',\n//   entity_type: 'MERCHANT', rule_id: 'VERIFIED_MERCHANT_001' }\nconst verifiedMerchants = [\n  { name: 'SYNTH_ELECTRICITY_BILL', category: 'Utilities & Subscriptions', entity_type: 'SERVICE', rule_id: 'SYNTH_BILL_001' },\n  { name: 'SYNTH_CINEMA', category: 'Entertainment', entity_type: 'MERCHANT', rule_id: 'SYNTH_CINEMA_001' }\n];\n\nconst merchantMap = new Map();\n\nfor (const entry of verifiedMerchants) {\n  const key = normalise(entry.name);\n\n  if (\n    !key ||\n    merchantMap.has(key) ||\n    friends.has(key) ||\n    family.has(key)\n  ) {\n    throw new Error(`Conflicting or empty mapping: ${entry.name}`);\n  }\n\n  merchantMap.set(key, entry);\n}\n\nfor (const name of family) {\n  if (friends.has(name)) {\n    throw new Error(`Name appears in family and friends: ${name}`);\n  }\n}\n\n// These are suggestions based on names, not verified identities.\n// Complete-word matching prevents \"jio\" matching \"ajio\".\nconst patterns = [\n  {\n    id: 'FOOD_BRAND',\n    pattern: /\\b(?:swiggy|zomato|popeyes|ibaco|mcdonald'?s)\\b/i,\n    category: 'Food & Dining',\n    entity_type: 'MERCHANT'\n  },\n  {\n    id: 'GROCERY_BRAND',\n    pattern: /\\b(?:blinkit|instamart|zepto)\\b/i,\n    category: 'Groceries & Supplies',\n    entity_type: 'MERCHANT'\n  },\n  {\n    id: 'RETAIL_BRAND',\n    pattern: /\\b(?:ajio|nykaa|flipkart|myntra|westside|pvs sports)\\b/i,\n    category: 'Shopping & Retail',\n    entity_type: 'MERCHANT'\n  },\n  {\n    id: 'TRANSIT_BRAND',\n    pattern: /\\b(?:irctc|rapido|uber|ola)\\b/i,\n    category: 'Travel & Transit',\n    entity_type: 'SERVICE'\n  },\n  {\n    id: 'TELECOM_BRAND',\n    pattern: /\\b(?:jio|airtel)\\b/i,\n    category: 'Utilities & Subscriptions',\n    entity_type: 'SERVICE'\n  },\n  {\n    id: 'SUBSCRIPTION_BRAND',\n    pattern: /\\b(?:spotify|netflix|hotstar|google play)\\b/i,\n    category: 'Utilities & Subscriptions',\n    entity_type: 'SERVICE'\n  },\n  {\n    id: 'EDUCATION_NAME',\n    pattern: /\\bvels institute\\b/i,\n    category: 'Education',\n    entity_type: 'ORGANIZATION'\n  }\n];\n\nfunction classify(name) {\n  if (family.has(name)) {\n    return {\n      entity_type: 'FAMILY',\n      category: 'Family',\n      classification_method: 'VERIFIED_EXACT',\n      classification_rule: 'FAMILY_WHITELIST',\n      classification_review_required: false\n    };\n  }\n\n  if (friends.has(name)) {\n    return {\n      entity_type: 'FRIEND',\n      category: 'Friends & Peers',\n      classification_method: 'VERIFIED_EXACT',\n      classification_rule: 'FRIEND_WHITELIST',\n      classification_review_required: false\n    };\n  }\n\n  const verified = merchantMap.get(name);\n\n  if (verified) {\n    return {\n      entity_type: verified.entity_type,\n      category: verified.category,\n      classification_method: 'VERIFIED_EXACT',\n      classification_rule: verified.rule_id,\n      classification_review_required: false\n    };\n  }\n\n  const matches = patterns.filter(rule => rule.pattern.test(name));\n\n  const outcomes = new Set(\n    matches.map(rule => `${rule.entity_type}|${rule.category}`)\n  );\n\n  if (outcomes.size === 1) {\n    return {\n      entity_type: matches[0].entity_type,\n      category: matches[0].category,\n      classification_method: 'NAME_PATTERN',\n      classification_rule: matches.map(rule => rule.id).join('|'),\n      classification_review_required: true\n    };\n  }\n\n  return {\n    entity_type: 'UNKNOWN_COUNTERPARTY',\n    category: 'Unclassified',\n    classification_method: matches.length ? 'CONFLICT' : 'UNMATCHED',\n    classification_rule: matches.length\n      ? matches.map(rule => rule.id).join('|')\n      : 'NO_MATCH',\n    classification_review_required: true\n  };\n}\nconst SPENDING_VERSION = 'A5_v1';\n\nconst businessEntities = new Set([\n  'MERCHANT', 'SERVICE', 'ORGANIZATION'\n]);\n\nreturn $input.all().map((item, index) => {\n  const inputTx = item.json;\n\n  // Preserve rejected records for downstream audit.\n  if (inputTx.validation_status === 'REJECTED') {\n    return {\n      json: { ...inputTx },\n      pairedItem: { item: index }\n    };\n  }\n\n  // Stop unexpected or invalid records.\n  if (\n    inputTx.validation_status !== 'VALID' ||\n    !['Sent', 'Received'].includes(inputTx.transaction_type) ||\n    typeof inputTx.amount !== 'number' ||\n    !Number.isFinite(inputTx.amount) ||\n    inputTx.amount <= 0\n  ) {\n    throw new Error(`Invalid input at item ${index}`);\n  }\n\n  // Apply the existing classification rules.\n  const name = normalise(inputTx.counterparty_name);\n\n  const tx = {\n    ...inputTx,\n    counterparty_name_normalised: name,\n    ...classify(name),\n    classification_version: VERSION\n  };\n\n  const sent = tx.transaction_type === 'Sent';\n\n  let interpretation;\n  let reason;\n\n  if (!sent) {\n    interpretation = 'INFLOW_UNRESOLVED';\n    reason = 'Receipt alone does not establish income or refund';\n\n  } else if (\n    businessEntities.has(tx.entity_type) &&\n    tx.classification_method === 'VERIFIED_EXACT'\n  ) {\n    interpretation = 'SPENDING_CANDIDATE_VERIFIED_COUNTERPARTY';\n    reason = 'Outgoing payment to a confirmed business counterparty';\n\n  } else if (\n    businessEntities.has(tx.entity_type) &&\n    tx.classification_method === 'NAME_PATTERN'\n  ) {\n    interpretation = 'SPENDING_CANDIDATE_PROVISIONAL';\n    reason = 'Outgoing payment to a business suggested by name';\n\n  } else if (['FRIEND', 'FAMILY'].includes(tx.entity_type)) {\n    interpretation = 'PERSONAL_TRANSFER_UNRESOLVED';\n    reason = 'Relationship is known; payment purpose is unresolved';\n\n  } else {\n    interpretation = 'OUTFLOW_UNRESOLVED';\n    reason = 'Counterparty and payment purpose are unresolved';\n  }\n\n  return {\n    json: {\n      ...tx,\n      cashflow_direction: sent ? 'OUTFLOW' : 'INFLOW',\n      outflow_amount: sent ? tx.amount : 0,\n      inflow_amount: sent ? 0 : tx.amount,\n      spending_interpretation: interpretation,\n      spending_interpretation_reason: reason,\n      payment_purpose_status: 'UNCONFIRMED',\n      spending_semantics_version: SPENDING_VERSION\n    },\n    pairedItem: { item: index }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        1088
+      ],
+      "id": "00000000-0000-4000-8000-000000000010",
+      "name": "Classify + Spending Semantics",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Keep this equal to the limit in \"Search files and folders\".\nconst FILE_SEARCH_LIMIT = 100;\nconst XLSX_MIME =\n  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';\n\nconst items = $input.all();\nconst run = $('Register Pipeline Run').first().json;\nconst files = $('Search files and folders').all()\n  .map(item => item.json);\n\nfunction requireCondition(condition, message) {\n  if (!condition) throw new Error(message);\n}\n\nconst nonBlank = value =>\n  typeof value === 'string' && value.trim().length > 0;\n\n// 1. Validate run and discovered files.\nrequireCondition(\n  nonBlank(run.run_id) &&\n  ['RUNNING', 'SUCCEEDED'].includes(run.status),\n  'Missing run ID or unsupported run status'\n);\n\nrequireCondition(\n  items.length > 0,\n  'No records received for this run'\n);\n\nrequireCondition(\n  files.length > 0,\n  'No statement files were discovered'\n);\n\nrequireCondition(\n  files.length < FILE_SEARCH_LIMIT,\n  'Search reached the file limit; check for omitted files'\n);\n\nconst discoveredIds = new Set();\n\nfor (const file of files) {\n  requireCondition(\n    nonBlank(file.id) &&\n    nonBlank(file.name) &&\n    file.mimeType === XLSX_MIME &&\n    !discoveredIds.has(file.id),\n    'Invalid or duplicate file in search results'\n  );\n\n  discoveredIds.add(file.id);\n}\n\n// 2. Collect records while checking their source references.\nconst acceptedGroups = [];\nconst conflictGroups = [];\nconst rejectedRecords = [];\nconst transactionIds = new Set();\nconst sourceKeys = new Set();\nconst representedIds = new Set();\n\nfunction checkSource(tx) {\n  requireCondition(\n    tx &&\n    nonBlank(tx.source_file_id) &&\n    nonBlank(tx.source_file) &&\n    Number.isInteger(tx.source_row_start) &&\n    tx.source_row_start > 0 &&\n    Number.isInteger(tx.source_row_end) &&\n    tx.source_row_end >= tx.source_row_start,\n    'Invalid source reference in batch'\n  );\n\n  requireCondition(\n    discoveredIds.has(tx.source_file_id),\n    `Source file was not in search results: ${tx.source_file_id}`\n  );\n\n  const key = JSON.stringify([\n    tx.source_file_id,\n    tx.source_row_start\n  ]);\n\n  requireCondition(\n    !sourceKeys.has(key),\n    `Repeated source occurrence: ${tx.source_file}, row ${tx.source_row_start}`\n  );\n\n  sourceKeys.add(key);\n  representedIds.add(tx.source_file_id);\n}\n\nfor (const [index, item] of items.entries()) {\n  const record = item.json;\n\n  // Rejected records remain available for audit.\n  if (record.record_kind === 'VALIDATION_REJECT') {\n    const tx = record.rejected_transaction;\n\n    requireCondition(\n      tx?.validation_status === 'REJECTED',\n      `Invalid reject at item ${index}`\n    );\n\n    checkSource(tx);\n    rejectedRecords.push(tx);\n    continue;\n  }\n\n  const id = record.upi_transaction_id;\n\n  requireCondition(\n    typeof id === 'string' &&\n    /^\\d{12}$/.test(id) &&\n    !transactionIds.has(id),\n    `Invalid or repeated transaction group at item ${index}`\n  );\n\n  transactionIds.add(id);\n\n  requireCondition(\n    Array.isArray(record.source_occurrences) &&\n    Number.isInteger(record.occurrence_count) &&\n    record.occurrence_count > 0 &&\n    record.occurrence_count === record.source_occurrences.length,\n    `Occurrence count mismatch at item ${index}`\n  );\n\n  for (const occurrence of record.source_occurrences) {\n    const tx = occurrence?.transaction;\n\n    requireCondition(\n      tx?.validation_status === 'VALID' &&\n      tx.upi_transaction_id === id,\n      `Invalid source transaction at item ${index}`\n    );\n\n    checkSource(tx);\n  }\n\n  if (\n    record.ready_for_load === true &&\n    ['UNIQUE', 'CONSOLIDATED'].includes(\n      record.deduplication_status\n    ) &&\n    record.canonical_transaction?.upi_transaction_id === id &&\n    record.canonical_transaction?.validation_status === 'VALID'\n  ) {\n    acceptedGroups.push(record);\n\n  } else if (\n    record.ready_for_load === false &&\n    record.deduplication_status === 'CONFLICT' &&\n    record.canonical_transaction === null &&\n    Array.isArray(record.conflict_fields) &&\n    record.conflict_fields.length > 0\n  ) {\n    conflictGroups.push(record);\n\n  } else {\n    throw new Error(`Unexpected group state at item ${index}`);\n  }\n}\n\n// 3. Every discovered file must contribute at least one parsed record.\nconst missingFiles = files.filter(\n  file => !representedIds.has(file.id)\n);\n\nrequireCondition(\n  missingFiles.length === 0,\n  'No parsed records from: ' +\n    missingFiles.map(file => file.name).join(', ')\n);\n\nconst fileCoverage = {\n  discovered_files: discoveredIds.size,\n  represented_files: representedIds.size,\n  coverage_passed: true\n};\n\n// 4. Keep these count keys aligned with the PostgreSQL loader.\nconst countOccurrences = groups =>\n  groups.reduce(\n    (total, group) => total + group.occurrence_count,\n    0\n  );\n\nconst expectedCounts = {\n  accepted_transactions: acceptedGroups.length,\n  accepted_occurrences: countOccurrences(acceptedGroups),\n  conflict_groups: conflictGroups.length,\n  conflict_occurrences: countOccurrences(conflictGroups),\n  rejected_records: rejectedRecords.length,\n  total_issues: conflictGroups.length + rejectedRecords.length,\n  total_source_occurrences: sourceKeys.size\n};\n\nrequireCondition(\n  expectedCounts.accepted_occurrences +\n  expectedCounts.conflict_occurrences +\n  expectedCounts.rejected_records ===\n    expectedCounts.total_source_occurrences,\n  'Batch source reconciliation failed'\n);\n\nreturn [{\n  json: {\n    run_id: run.run_id,\n    file_coverage: fileCoverage,\n    expected_counts: expectedCounts,\n    accepted_groups: acceptedGroups,\n    conflict_groups: conflictGroups,\n    rejected_records: rejectedRecords\n  },\n  pairedItem: items.map((_, index) => ({ item: index }))\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        1456
+      ],
+      "id": "00000000-0000-4000-8000-000000000011",
+      "name": "Prepare Run Batch",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT gpay_synthetic_a.load_and_reconcile_run($1::jsonb) AS result;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        -208,
+        1648
+      ],
+      "id": "00000000-0000-4000-8000-000000000012",
+      "name": "Load + Reconcile Run",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst XLSX_MIME =\n  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';\nif (\n  items.length === 0 ||\n  (items.length === 1 && Object.keys(items[0].json).length === 0)\n) {\n  throw new Error('No XLSX statements found in the selected folder');\n}\n\nif (items.length >= 100) {\n  throw new Error('Search reached the 100-file limit; check for omitted files');\n}\n\nconst seenIds = new Set();\n\nfor (const [index, item] of items.entries()) {\n  const file = item.json;\n\n  if (\n    typeof file.id !== 'string' ||\n    !file.id.trim() ||\n    typeof file.name !== 'string' ||\n    !file.name.trim() ||\n    file.mimeType !== XLSX_MIME\n  ) {\n    throw new Error(`Invalid statement file metadata at item ${index}`);\n  }\n\n  if (seenIds.has(file.id)) {\n    throw new Error(`Duplicate file in search results: ${file.name}`);\n  }\n\n  seenIds.add(file.id);\n}\n\nreturn items.map((item, index) => ({\n  ...item,\n  pairedItem: { item: index }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        -16
+      ],
+      "id": "00000000-0000-4000-8000-000000000013",
+      "name": "Check Statement Files",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH updated AS (\n    UPDATE gpay_synthetic_a.pipeline_runs\n    SET\n        status = 'FAILED',\n        completed_at = clock_timestamp(),\n        error_message = $2::text\n    WHERE run_id = $1::text\n      AND status = 'RUNNING'\n    RETURNING run_id\n)\nSELECT\n    $1::text AS run_id,\n    EXISTS (SELECT 1 FROM updated) AS failure_recorded,\n    $2::text AS error_message;",
+        "options": {
+          "queryReplacement": "={{ [   'gpay_a:' + $workflow.id + ':' + $execution.id,   String(     $json.error?.message ??     (typeof $json.error === 'string' ? $json.error : $json.message) ??     'Workflow node failed; inspect the n8n execution'   ).slice(0, 2000) ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1008,
+        784
+      ],
+      "id": "00000000-0000-4000-8000-000000000014",
+      "name": "Mark Run Failed"
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ $json.error_message }}"
+      },
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1360,
+        784
+      ],
+      "id": "00000000-0000-4000-8000-000000000015",
+      "name": "Stop and Error"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "daysInterval": 2,
+              "triggerAtHour": 22,
+              "triggerAtMinute": 1
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -1072,
+        784
+      ],
+      "id": "00000000-0000-4000-8000-000000000016",
+      "name": "Schedule Trigger"
+    }
+  ],
+  "connections": {
+    "Search files and folders": {
+      "main": [
+        [
+          {
+            "node": "Check Statement Files",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Attach Source Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Source Metadata": {
+      "main": [
+        [
+          {
+            "node": "Parse Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Transactions": {
+      "main": [
+        [
+          {
+            "node": "Validate Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Transactions": {
+      "main": [
+        [
+          {
+            "node": "Classify + Spending Semantics",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate Transactions": {
+      "main": [
+        [
+          {
+            "node": "Prepare Run Batch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check V2 Database": {
+      "main": [
+        [
+          {
+            "node": "Register Pipeline Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Register Pipeline Run": {
+      "main": [
+        [
+          {
+            "node": "Search files and folders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify + Spending Semantics": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Run Batch": {
+      "main": [
+        [
+          {
+            "node": "Load + Reconcile Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load + Reconcile Run": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Statement Files": {
+      "main": [
+        [
+          {
+            "node": "Download file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Run Failed": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Check V2 Database",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "name": "GPay Workflow A - Synthetic Sandbox Reference (NOT RUNNABLE AS-IS)"
+}
