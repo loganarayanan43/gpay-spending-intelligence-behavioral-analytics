@@ -1,0 +1,270 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH latest_run AS (\n    SELECT\n        run_id,\n        status,\n        started_at,\n        completed_at\n    FROM gpay_synthetic_a.pipeline_runs\n    ORDER BY started_at DESC NULLS LAST, run_id DESC\n    LIMIT 1\n)\nSELECT\n    (SELECT run_id FROM latest_run) AS source_run_id,\n    (SELECT status FROM latest_run) AS source_status,\n    (SELECT completed_at FROM latest_run) AS source_completed_at,\n\n    COALESCE(\n        (\n            SELECT\n                status = 'SUCCEEDED'\n                AND completed_at IS NOT NULL\n            FROM latest_run\n        ),\n        false\n    ) AS latest_run_succeeded,\n\n    CASE\n        WHEN NOT EXISTS (SELECT 1 FROM latest_run)\n            THEN 'NO_A_RUN_FOUND'\n        WHEN (\n            SELECT status = 'SUCCEEDED'\n                   AND completed_at IS NOT NULL\n            FROM latest_run\n        )\n            THEN 'LATEST_RECORDED_A_RUN_SUCCEEDED'\n        ELSE 'LATEST_RECORDED_A_RUN_NOT_READY'\n    END AS readiness_reason;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        224,
+        0
+      ],
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Check A Readiness"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "leftValue": "={{ $json.latest_run_succeeded }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        448,
+        0
+      ],
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "A Ready?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH latest_run AS (\n    SELECT run_id, status, completed_at\n    FROM gpay_synthetic_a.pipeline_runs\n    ORDER BY started_at DESC NULLS LAST, run_id DESC\n    LIMIT 1\n),\n\nreadiness AS (\n    SELECT\n        (SELECT run_id FROM latest_run) AS source_run_id,\n        (SELECT completed_at FROM latest_run) AS source_completed_at,\n        COALESCE(\n            (\n                SELECT status = 'SUCCEEDED'\n                    AND completed_at IS NOT NULL\n                FROM latest_run\n            ),\n            false\n        ) AS input_ready\n),\n\neligible AS (\n    SELECT\n        t.transaction_date,\n        DATE_TRUNC('month', t.transaction_date)::date AS month,\n        t.amount,\n        t.category\n    FROM gpay_synthetic_a.transactions AS t\n    CROSS JOIN readiness AS r\n    WHERE r.input_ready\n      AND t.review_status = 'ACCEPTED'\n      AND t.transaction_type = 'Sent'\n),\n\ntotals AS (\n    SELECT\n        MIN(transaction_date) AS first_payment_date,\n        MAX(transaction_date) AS data_cutoff,\n        COUNT(*) AS accepted_sent_count,\n        SUM(amount)::text AS total_outflow_inr\n    FROM eligible\n),\n\nmonthly AS (\n    SELECT\n        month,\n        COUNT(*) AS payment_count,\n        SUM(amount) AS observed_outflow\n    FROM eligible\n    GROUP BY month\n),\n\ncategories AS (\n    SELECT\n        month,\n        category,\n        COUNT(*) AS payment_count,\n        SUM(amount) AS observed_outflow\n    FROM eligible\n    GROUP BY month, category\n),\n\ncalendar AS (\n    SELECT d::date AS month\n    FROM GENERATE_SERIES(\n        (SELECT MIN(month)::timestamp FROM monthly),\n        (SELECT MAX(month)::timestamp FROM monthly),\n        INTERVAL '1 month'\n    ) AS g(d)\n),\n\nmonthly_rows AS (\n    SELECT\n        c.month,\n\n        CASE\n            WHEN c.month = DATE_TRUNC(\n                'month',\n                STATEMENT_TIMESTAMP() AT TIME ZONE 'Asia/Kolkata'\n            )::date\n                THEN 'PARTIAL'\n\n            -- User confirmed all statements uploaded:\n            -- 1 May 2025 through 31 July 2026.\n            WHEN c.month BETWEEN DATE '2025-05-01'\n                             AND DATE '2026-07-01'\n                THEN 'COMPLETE'\n\n            ELSE 'UNKNOWN'\n        END AS coverage_status,\n\n        COALESCE(m.payment_count, 0) AS observed_payment_count,\n\n        -- Preserve missing observations as NULL.\n        m.observed_outflow::text AS observed_outflow_inr,\n\n        COALESCE(\n            (\n                SELECT JSONB_AGG(\n                    JSONB_BUILD_OBJECT(\n                        'category', k.category,\n                        'payment_count', k.payment_count,\n                        'observed_outflow_inr',\n                            k.observed_outflow::text\n                    )\n                    ORDER BY k.observed_outflow DESC,\n                             k.category NULLS LAST\n                )\n                FROM categories AS k\n                WHERE k.month = c.month\n            ),\n            '[]'::jsonb\n        ) AS categories\n\n    FROM calendar AS c\n    LEFT JOIN monthly AS m ON m.month = c.month\n),\n\nissues AS (\n    SELECT\n        COUNT(*) FILTER (\n            WHERE issue_type = 'DUPLICATE_CONFLICT'\n        ) AS open_conflict_groups,\n\n        COUNT(*) FILTER (\n            WHERE issue_type = 'VALIDATION_REJECT'\n        ) AS open_validation_rejects\n\n    FROM gpay_synthetic_a.data_quality_issues\n    WHERE issue_status = 'OPEN'\n),\n\nlive_forecasts AS (\n    SELECT\n        f.forecast_id::text AS forecast_id,\n        f.metric,\n        f.origin_month,\n        f.target_month,\n        f.method,\n        f.method_version,\n        f.prediction_inr::text AS prediction_inr,\n        f.forecast_kind,\n        f.lower_bound_inr::text AS lower_bound_inr,\n        f.upper_bound_inr::text AS upper_bound_inr,\n        f.interval_level,\n        f.interval_method,\n        f.interval_status,\n        f.created_at,\n        f.issued_at,\n        f.evaluation_status,\n        f.actual_inr::text AS actual_inr,\n        f.actual_data_cutoff\n    FROM gpay_synthetic_b.forecasts AS f\n    CROSS JOIN readiness AS r\n    WHERE r.input_ready\n      AND f.metric = 'accepted_cash_outflow'\n      AND f.forecast_kind IN ('LIVE', 'HOLDOUT')\n)\n\nSELECT\n    r.source_run_id,\n    r.source_completed_at,\n    r.input_ready,\n\n    CASE\n        WHEN NOT r.input_ready\n            THEN 'A_NOT_READY'\n        WHEN t.accepted_sent_count = 0\n            THEN 'NO_ACCEPTED_SENT_DATA'\n        ELSE 'OBSERVED_DATA_AVAILABLE'\n    END AS input_status,\n\n    STATEMENT_TIMESTAMP() AS read_at,\n    'accepted_cash_outflow' AS metric,\n    'INR' AS currency,\n\n    t.first_payment_date,\n    t.data_cutoff,\n    t.accepted_sent_count,\n    t.total_outflow_inr,\n\n    i.open_conflict_groups,\n    i.open_validation_rejects,\n\n    COALESCE(\n        (\n            SELECT JSONB_AGG(TO_JSONB(m) ORDER BY m.month)\n            FROM monthly_rows AS m\n        ),\n        '[]'::jsonb\n    ) AS months,\n\n    COALESCE(\n        (\n            SELECT JSONB_AGG(\n                TO_JSONB(f)\n                ORDER BY f.target_month, f.forecast_id::bigint\n            )\n            FROM live_forecasts AS f\n        ),\n        '[]'::jsonb\n    ) AS saved_forecasts\n\nFROM readiness AS r\nCROSS JOIN totals AS t\nCROSS JOIN issues AS i;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        672,
+        -96
+      ],
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "Read Monthly Cashflow"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\n\n// 1. Check input readiness.\nif (\n  input.input_ready !== true ||\n  input.input_status !== 'OBSERVED_DATA_AVAILABLE'\n) {\n  return [{\n    json: {\n      ...input,\n      review_status: 'SKIPPED',\n      skip_reason: input.input_status || 'INPUT_NOT_READY',\n    },\n  }];\n}\n\nif (!Array.isArray(input.months) || input.months.length === 0) {\n  throw new Error('Monthly input is missing or empty.');\n}\n\n// 2. Helper functions.\n\n// Use integer paise to avoid rounding errors.\nfunction toPaise(value) {\n  const text = String(value);\n\n  if (!/^\\d+(\\.\\d{1,2})?$/.test(text)) {\n    throw new Error('Invalid money value: ' + text);\n  }\n\n  const [rupees, decimals = ''] = text.split('.');\n\n  return BigInt(rupees) * 100n\n    + BigInt(decimals.padEnd(2, '0'));\n}\n\n// Return money as a JSON-safe string.\nfunction moneyText(paise) {\n  const sign = paise < 0n ? '-' : '';\n  const absolute = paise < 0n ? -paise : paise;\n\n  return sign\n    + (absolute / 100n).toString()\n    + '.'\n    + (absolute % 100n).toString().padStart(2, '0');\n}\n\nfunction toCount(value) {\n  if (\n    value === null ||\n    value === undefined ||\n    !/^\\d+$/.test(String(value))\n  ) {\n    throw new Error('Invalid payment count: ' + value);\n  }\n\n  const count = Number(value);\n\n  if (!Number.isSafeInteger(count)) {\n    throw new Error('Payment count is too large.');\n  }\n\n  return count;\n}\n\nfunction monthIndex(value) {\n  if (!/^\\d{4}-(0[1-9]|1[0-2])-01$/.test(value)) {\n    throw new Error('Invalid month: ' + value);\n  }\n\n  const [year, month] = value.split('-').map(Number);\n\n  return year * 12 + month - 1;\n}\n\n// Identify the current month using the database read time.\nconst readDate = new Date(input.read_at);\n\nif (!input.read_at || Number.isNaN(readDate.getTime())) {\n  throw new Error('Missing or invalid database read time.');\n}\n\nconst dateParts = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'Asia/Kolkata',\n  year: 'numeric',\n  month: '2-digit',\n}).formatToParts(readDate);\n\nconst readYear = Number(\n  dateParts.find(part => part.type === 'year').value\n);\n\nconst readMonth = Number(\n  dateParts.find(part => part.type === 'month').value\n);\n\nconst currentMonthIndex = readYear * 12 + readMonth - 1;\n\n// 3. Validate monthly and category totals.\nlet totalPaise = 0n;\nlet totalPayments = 0;\n\nconst seenMonths = new Set();\n\nfor (const month of input.months) {\n  monthIndex(month.month);\n\n  if (seenMonths.has(month.month)) {\n    throw new Error('Duplicate month: ' + month.month);\n  }\n\n  seenMonths.add(month.month);\n\n  if (\n    !['COMPLETE', 'PARTIAL', 'UNKNOWN'].includes(\n      month.coverage_status\n    )\n  ) {\n    throw new Error('Invalid coverage status: ' + month.month);\n  }\n\n  if (!Array.isArray(month.categories)) {\n    throw new Error('Missing categories: ' + month.month);\n  }\n\n  const paymentCount = toCount(month.observed_payment_count);\n\n  // Missing observations must stay null, not become zero.\n  if (month.observed_outflow_inr === null) {\n    if (paymentCount !== 0 || month.categories.length !== 0) {\n      throw new Error('Inconsistent empty month: ' + month.month);\n    }\n\n    continue;\n  }\n\n  const monthPaise = toPaise(month.observed_outflow_inr);\n\n  let categoryPaise = 0n;\n  let categoryPayments = 0;\n\n  const seenCategories = new Set();\n\n  for (const category of month.categories) {\n    if (\n      category.category !== null &&\n      typeof category.category !== 'string'\n    ) {\n      throw new Error('Invalid category label: ' + month.month);\n    }\n\n    if (seenCategories.has(category.category)) {\n      throw new Error('Duplicate category: ' + month.month);\n    }\n\n    seenCategories.add(category.category);\n\n    categoryPaise += toPaise(category.observed_outflow_inr);\n    categoryPayments += toCount(category.payment_count);\n  }\n\n  if (\n    categoryPaise !== monthPaise ||\n    categoryPayments !== paymentCount\n  ) {\n    throw new Error(\n      'Category totals do not match: ' + month.month\n    );\n  }\n\n  totalPaise += monthPaise;\n  totalPayments += paymentCount;\n}\n\nif (\n  totalPaise !== toPaise(input.total_outflow_inr) ||\n  totalPayments !== toCount(input.accepted_sent_count)\n) {\n  throw new Error('Monthly totals do not match the source totals.');\n}\n\n// 4. Put months in calendar order.\nconst ordered = [...input.months].sort(\n  (a, b) => monthIndex(a.month) - monthIndex(b.month)\n);\n\n// 5. Calculate monthly changes and category contributions.\nconst reviewedMonths = ordered.map((month, index) => {\n  const previous = ordered[index - 1];\n\n  const result = {\n    ...month,\n    comparison_month: null,\n    comparison_status: 'NO_PREVIOUS_MONTH',\n    observed_change_inr: null,\n    category_changes: [],\n  };\n\n  if (!previous) {\n    return result;\n  }\n\n  // Do not compare across missing calendar months.\n  if (\n    monthIndex(month.month) - monthIndex(previous.month) !== 1\n  ) {\n    result.comparison_status = 'CALENDAR_GAP';\n    return result;\n  }\n\n  // Do not compare partial or unclosed months as full months.\n  if (\n    month.coverage_status === 'PARTIAL' ||\n    previous.coverage_status === 'PARTIAL' ||\n    monthIndex(month.month) >= currentMonthIndex\n  ) {\n    result.comparison_status = 'PARTIAL_PERIOD';\n    return result;\n  }\n\n  if (\n    month.observed_outflow_inr === null ||\n    previous.observed_outflow_inr === null\n  ) {\n    result.comparison_status = 'MISSING_OBSERVED_TOTAL';\n    return result;\n  }\n\n  // Compare full months only when both have confirmed coverage.\n  if (\n    month.coverage_status !== 'COMPLETE' ||\n    previous.coverage_status !== 'COMPLETE'\n  ) {\n    result.comparison_status = 'INCOMPLETE_COVERAGE';\n    return result;\n  }\n\n  const difference = toPaise(month.observed_outflow_inr)\n    - toPaise(previous.observed_outflow_inr);\n\n  const currentCategories = new Map(\n    month.categories.map(category => [\n      category.category,\n      toPaise(category.observed_outflow_inr),\n    ])\n  );\n\n  const previousCategories = new Map(\n    previous.categories.map(category => [\n      category.category,\n      toPaise(category.observed_outflow_inr),\n    ])\n  );\n\n  const keys = new Set([\n    ...currentCategories.keys(),\n    ...previousCategories.keys(),\n  ]);\n\n  const changes = [...keys].map(category => {\n    // Zero means no recorded payments in this category.\n    // It does not prove complete statement coverage.\n    const current = currentCategories.get(category) ?? 0n;\n    const prior = previousCategories.get(category) ?? 0n;\n\n    return {\n      category,\n      current,\n      prior,\n      delta: current - prior,\n    };\n  });\n\n  const combinedCategoryChange = changes.reduce(\n    (sum, category) => sum + category.delta,\n    0n\n  );\n\n  if (combinedCategoryChange !== difference) {\n    throw new Error(\n      'Category changes do not reconcile: ' + month.month\n    );\n  }\n\n  // Show the largest movements first, including decreases.\n  changes.sort((a, b) => {\n    const aSize = a.delta < 0n ? -a.delta : a.delta;\n    const bSize = b.delta < 0n ? -b.delta : b.delta;\n\n    return aSize > bSize ? -1 : aSize < bSize ? 1 : 0;\n  });\n\n  result.comparison_month = previous.month;\n  result.comparison_status = 'OBSERVED_TOTALS_ONLY';\n  result.observed_change_inr = moneyText(difference);\n\n  result.category_changes = changes.map(category => ({\n    category: category.category,\n    previous_observed_inr: moneyText(category.prior),\n    current_observed_inr: moneyText(category.current),\n    observed_change_inr: moneyText(category.delta),\n  }));\n\n  return result;\n});\n\n// 6. Calculate the median baseline from the previous three months.\nfor (let index = 0; index < reviewedMonths.length; index++) {\n  const month = reviewedMonths[index];\n\n  month.baseline_inr = null;\n  month.baseline_status = 'UNAVAILABLE';\n\n  // The month being assessed must have ended.\n  if (monthIndex(month.month) >= currentMonthIndex) {\n    month.baseline_reason = 'MONTH_NOT_CLOSED';\n    continue;\n  }\n\n  // Require confirmed coverage and an observed amount.\n  if (\n    month.coverage_status !== 'COMPLETE' ||\n    month.observed_outflow_inr === null\n  ) {\n    month.baseline_reason = 'CURRENT_MONTH_NOT_ELIGIBLE';\n    continue;\n  }\n\n  if (index < 3) {\n    month.baseline_reason = 'INSUFFICIENT_HISTORY';\n    continue;\n  }\n\n  const history = reviewedMonths.slice(index - 3, index);\n  const targetMonth = monthIndex(month.month);\n\n  // Require exactly the previous three consecutive months.\n  // Because they precede a closed month, they are also closed.\n  const eligible = history.every((item, position) =>\n    monthIndex(item.month) === targetMonth - 3 + position &&\n    item.coverage_status === 'COMPLETE' &&\n    item.observed_outflow_inr !== null\n  );\n\n  if (!eligible) {\n    month.baseline_reason = 'PREVIOUS_THREE_MONTHS_NOT_ELIGIBLE';\n    continue;\n  }\n\n  const amounts = history\n    .map(item => toPaise(item.observed_outflow_inr))\n    .sort((a, b) => a < b ? -1 : a > b ? 1 : 0);\n\n  // The middle of three sorted amounts is the median.\n  month.baseline_inr = moneyText(amounts[1]);\n  month.baseline_status = 'AVAILABLE';\n  month.baseline_reason = 'MEDIAN_PREVIOUS_3_COMPLETE_MONTHS';\n}\n\n// 7. Return the reviewed data.\nreturn [{\n  json: {\n    ...input,\n    months: reviewedMonths,\n    review_status: 'DESCRIPTIVE_REVIEW_READY',\n    review_note:\n      'Changes describe recorded accepted outflow; coverage and payment purposes are not fully verified.',\n    validation: {\n      month_count: reviewedMonths.length,\n      category_amounts_match: true,\n      category_counts_match: true,\n      monthly_amounts_match: true,\n      monthly_counts_match: true,\n      category_changes_match: true,\n      accepted_sent_count: totalPayments,\n    },\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -96
+      ],
+      "id": "00000000-0000-4000-8000-000000000005",
+      "name": "Build Monthly Review"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\n\nif (input.review_status === 'SKIPPED') {\n  return [{ json: input }];\n}\n\nif (\n  input.review_status !== 'DESCRIPTIVE_REVIEW_READY' ||\n  !Array.isArray(input.months) ||\n  !Array.isArray(input.saved_forecasts)\n) {\n  throw new Error(\n    'Run Read Monthly Cashflow and Build Monthly Review first.'\n  );\n}\n\nconst REQUIRED = 6;\nconst MIN_ERRORS = 6;\nconst METHODS = ['LAST_MONTH', 'AVERAGE_3', 'SES_030'];\nconst VERSION = 'cashflow_range_v1';\n\n// Only this agreed historical experiment is enabled.\nconst HOLDOUT_MONTH = '2026-08-01';\n\n// 1. Money and date helpers.\nfunction paise(value) {\n  const text = String(value);\n\n  if (!/^\\d+(\\.\\d{1,2})?$/.test(text)) {\n    throw new Error('Invalid amount: ' + text);\n  }\n\n  const [whole, fraction = ''] = text.split('.');\n\n  return BigInt(whole) * 100n\n    + BigInt(fraction.padEnd(2, '0'));\n}\n\nfunction rupees(value) {\n  const n = value < 0n ? -value : value;\n\n  return (value < 0n ? '-' : '')\n    + (n / 100n).toString()\n    + '.'\n    + (n % 100n).toString().padStart(2, '0');\n}\n\nconst abs = n => n < 0n ? -n : n;\n\nconst sum = values =>\n  values.reduce((a, b) => a + b, 0n);\n\nconst average = (total, count) =>\n  (total + BigInt(count) / 2n) / BigInt(count);\n\nfunction monthNumber(date) {\n  if (!/^\\d{4}-(0[1-9]|1[0-2])-01$/.test(date)) {\n    throw new Error('Invalid month: ' + date);\n  }\n\n  const [year, month] = date.split('-').map(Number);\n  return year * 12 + month - 1;\n}\n\nconst readDate = new Date(input.read_at);\n\nif (!input.read_at || Number.isNaN(readDate.getTime())) {\n  throw new Error('Invalid database read time.');\n}\n\nconst clock = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'Asia/Kolkata',\n  year: 'numeric',\n  month: '2-digit',\n}).formatToParts(readDate);\n\nconst currentMonth =\n  Number(clock.find(p => p.type === 'year').value) * 12\n  + Number(clock.find(p => p.type === 'month').value)\n  - 1;\n\n// SQL will hash this signature when saving.\nfunction trainingSignature(rows) {\n  return JSON.stringify(rows.map(m => [\n    m.month,\n    rupees(paise(m.observed_outflow_inr)),\n    m.coverage_status,\n  ]));\n}\n\n// 2. Three prediction methods.\nfunction predict(method, rows) {\n  const amounts = rows.map(\n    m => paise(m.observed_outflow_inr)\n  );\n\n  if (method === 'LAST_MONTH') {\n    return amounts[amounts.length - 1];\n  }\n\n  if (method === 'AVERAGE_3') {\n    return average(sum(amounts.slice(-3)), 3);\n  }\n\n  // SES: 30% latest observation + 70% previous level.\n  // Start from the first month and round to one paise.\n  let level = amounts[0];\n\n  for (const amount of amounts.slice(1)) {\n    level = (3n * amount + 7n * level + 5n) / 10n;\n  }\n\n  return level;\n}\n\n// 3. Experimental range using earlier absolute errors.\nfunction makeInterval(predicted, earlierErrors) {\n  if (earlierErrors.length < MIN_ERRORS) {\n    return {\n      lower_bound_inr: null,\n      upper_bound_inr: null,\n      interval_level: null,\n      interval_method: null,\n      interval_status: 'UNAVAILABLE',\n      calibration_count: earlierErrors.length,\n    };\n  }\n\n  const ordered = [...earlierErrors].sort(\n    (a, b) => a < b ? -1 : a > b ? 1 : 0\n  );\n\n  const rank = Math.ceil(0.8 * (ordered.length + 1));\n  const radius = ordered[rank - 1];\n\n  return {\n    lower_bound_inr: rupees(\n      predicted > radius ? predicted - radius : 0n\n    ),\n    upper_bound_inr: rupees(predicted + radius),\n    interval_level: 0.8,\n    interval_method:\n      'PRIOR_ABSOLUTE_ERRORS_ORDER_STATISTIC_V1',\n    interval_status: 'EXPERIMENTAL',\n    calibration_count: earlierErrors.length,\n  };\n}\n\n// Evaluate both coverage and width of a range.\nfunction scoreInterval(actual, interval) {\n  if (interval.interval_status === 'UNAVAILABLE') {\n    return {\n      within_interval: null,\n      interval_width_inr: null,\n      interval_score_inr: null,\n    };\n  }\n\n  const lower = paise(interval.lower_bound_inr);\n  const upper = paise(interval.upper_bound_inr);\n  const level = Number(interval.interval_level);\n\n  if (!(level > 0 && level < 1) || lower > upper) {\n    throw new Error('Invalid saved prediction interval.');\n  }\n\n  const miss = actual < lower\n    ? lower - actual\n    : actual > upper\n      ? actual - upper\n      : 0n;\n\n  // Penalise wide ranges and actuals outside the range.\n  const penalty = Number(miss) * 2 / (1 - level);\n\n  if (!Number.isSafeInteger(Math.round(penalty))) {\n    throw new Error(\n      'Interval score exceeds supported money precision.'\n    );\n  }\n\n  return {\n    within_interval: actual >= lower && actual <= upper,\n    interval_width_inr: rupees(upper - lower),\n    interval_score_inr: rupees(\n      upper - lower + BigInt(Math.round(penalty))\n    ),\n  };\n}\n\n// 4. Evaluate saved original LIVE and HOLDOUT predictions.\nconst monthlyByDate = new Map(\n  input.months.map(m => [m.month, m])\n);\n\nconst forecastEvaluations = [];\n\nfor (const f of input.saved_forecasts) {\n  if (!['LIVE', 'HOLDOUT'].includes(f.forecast_kind)) {\n    throw new Error(\n      'Read saved LIVE and HOLDOUT forecasts using the updated SQL.'\n    );\n  }\n\n  const actualMonth = monthlyByDate.get(f.target_month);\n  // Preserve completed evaluations.\n// Only evaluate forecasts waiting for actual data.\nif (f.evaluation_status !== 'ACTUAL_PENDING') {\n  continue;\n}\n\n  if (\n    !actualMonth ||\n    monthNumber(f.target_month) >= currentMonth ||\n    actualMonth.coverage_status !== 'COMPLETE' ||\n    actualMonth.observed_outflow_inr === null\n  ) {\n    continue;\n  }\n\n  const timestamp = f.forecast_kind === 'LIVE'\n    ? f.issued_at\n    : f.created_at;\n\n  const recordedAt = new Date(timestamp);\n\n  if (\n    !timestamp ||\n    Number.isNaN(recordedAt.getTime()) ||\n    recordedAt > readDate\n  ) {\n    throw new Error('Invalid saved forecast timestamp.');\n  }\n\n  const actual = paise(actualMonth.observed_outflow_inr);\n  const error = actual - paise(f.prediction_inr);\n\n  forecastEvaluations.push({\n    forecast_id: f.forecast_id,\n    forecast_kind: f.forecast_kind,\n    target_month: f.target_month,\n    prediction_inr: f.prediction_inr,\n    actual_inr: rupees(actual),\n    signed_error_inr: rupees(error),\n    absolute_error_inr: rupees(abs(error)),\n    ...scoreInterval(actual, f),\n    actual_data_cutoff: input.data_cutoff,\n    evaluated_at: input.read_at,\n    evaluation_status: 'EVALUATED',\n  });\n}\n\n// 5. Select the latest consecutive complete, closed months.\nconst complete = input.months\n  .filter(m =>\n    m.coverage_status === 'COMPLETE' &&\n    m.observed_outflow_inr !== null &&\n    monthNumber(m.month) < currentMonth\n  )\n  .sort(\n    (a, b) => monthNumber(a.month) - monthNumber(b.month)\n  );\n\nlet history = [];\n\nfor (const row of complete) {\n  const previous = history[history.length - 1];\n\n  if (\n    previous &&\n    monthNumber(row.month) !== monthNumber(previous.month) + 1\n  ) {\n    history = [];\n  }\n\n  history.push(row);\n}\n\nconst assessment = {\n  status: 'UNAVAILABLE',\n  reason: 'INSUFFICIENT_COVERAGE_OR_HISTORY',\n  observed_month_count: input.months.length,\n  complete_closed_month_count: complete.length,\n  consecutive_month_count: history.length,\n  required_consecutive_months: REQUIRED,\n  forecast_target_month: null,\n  forecast_amount_inr: null,\n};\n\nif (history.length < REQUIRED) {\n  return [{\n    json: {\n      ...input,\n      forecast_evaluations: forecastEvaluations,\n      forecast_assessment: assessment,\n      method_comparison: [],\n      backtest_results: [],\n      forecast_candidate: null,\n    },\n  }];\n}\n\n// 6. Test every method on identical historical months.\nconst results = METHODS.map(method => {\n  const errors = [];\n  const tests = [];\n\n  for (let i = 3; i < history.length; i++) {\n    const prior = history.slice(0, i);\n    const predicted = predict(method, prior);\n\n    // Build the interval BEFORE adding this target's error.\n    const interval = makeInterval(predicted, errors);\n\n    const actual = paise(history[i].observed_outflow_inr);\n    const error = actual - predicted;\n\n    const cutoff = new Date(\n      history[i].month + 'T00:00:00Z'\n    );\n    cutoff.setUTCDate(0);\n\n    tests.push({\n      kind: 'BACKTEST',\n      forecast_kind: 'BACKTEST',\n      method,\n      method_version: VERSION,\n      origin_month: history[i - 1].month,\n      target_month: history[i].month,\n      training_cutoff: cutoff.toISOString().slice(0, 10),\n      training_signature: trainingSignature(prior),\n      prediction_inr: rupees(predicted),\n      ...interval,\n      actual_inr: rupees(actual),\n      signed_error_inr: rupees(error),\n      absolute_error_inr: rupees(abs(error)),\n      ...scoreInterval(actual, interval),\n    });\n\n    errors.push(abs(error));\n  }\n\n  return {\n    method,\n    tests,\n    errors,\n    errorTotal: sum(errors),\n  };\n});\n\n// Lowest central prediction error wins.\n// Original method order breaks exact ties.\nconst winner = results.reduce(\n  (best, result) =>\n    result.errorTotal < best.errorTotal ? result : best\n);\n\nconst origin = history[history.length - 1].month;\nconst targetNumber = monthNumber(origin) + 1;\n\nconst target =\n  Math.floor(targetNumber / 12) + '-'\n  + String(targetNumber % 12 + 1).padStart(2, '0')\n  + '-01';\n\n// 7. Prepare an eligible LIVE or explicit August HOLDOUT candidate.\nconst isHoldout =\n  target === HOLDOUT_MONTH &&\n  targetNumber < currentMonth;\n\nconst kind = isHoldout ? 'HOLDOUT' : 'LIVE';\n\nlet reason = 'FORECAST_READY_TO_SAVE';\n\nif (targetNumber < currentMonth && !isHoldout) {\n  reason = 'TARGET_MONTH_ALREADY_ELAPSED';\n} else if (\n  isHoldout &&\n  (\n    input.data_cutoff >= target ||\n    monthlyByDate.has(target)\n  )\n) {\n  reason = 'HOLDOUT_ACTUALS_ALREADY_PRESENT';\n} else if (\n  input.saved_forecasts.some(f =>\n    f.target_month === target &&\n    f.forecast_kind === kind\n  )\n) {\n  reason = 'TARGET_FORECAST_ALREADY_SAVED';\n}\n\nlet candidate = null;\n\nif (reason === 'FORECAST_READY_TO_SAVE') {\n  const predicted = predict(winner.method, history);\n\n  const cutoff = new Date(target + 'T00:00:00Z');\n  cutoff.setUTCDate(0);\n\n  candidate = {\n    forecast_kind: kind,\n    origin_month: origin,\n    target_month: target,\n    method: winner.method,\n    method_version: VERSION,\n    prediction_inr: rupees(predicted),\n    ...makeInterval(predicted, winner.errors),\n    training_cutoff: cutoff.toISOString().slice(0, 10),\n    training_signature: trainingSignature(history),\n    source_run_id: input.source_run_id,\n    input_data_cutoff: input.data_cutoff,\n    issuance_timing: isHoldout\n      ? 'HISTORICAL_HOLDOUT'\n      : 'DURING_TARGET_MONTH',\n  };\n}\n\n// 8. Return results for the database save step.\nreturn [{\n  json: {\n    ...input,\n\n    forecast_evaluations: forecastEvaluations,\n\n    forecast_assessment: {\n      ...assessment,\n      status: candidate ? 'READY_TO_SAVE' : 'UNAVAILABLE',\n      reason,\n      forecast_target_month: candidate?.target_month ?? null,\n\n      // Published amount stays null until saving succeeds.\n      forecast_amount_inr: null,\n\n      note:\n        'Total accepted outflow includes transfers. '\n        + 'Ranges are experimental; nominal 80% coverage is not guaranteed. '\n        + 'Candidate amounts are not saved forecasts.',\n    },\n\n    method_comparison: results.map(result => {\n      const scored = result.tests.filter(\n        test => test.within_interval !== null\n      );\n\n      const hits = scored.filter(\n        test => test.within_interval\n      ).length;\n\n      return {\n        method: result.method,\n        method_version: VERSION,\n        selected: result === winner,\n        test_month_count: result.tests.length,\n        evaluation_start: result.tests[0].target_month,\n        evaluation_end:\n          result.tests[result.tests.length - 1].target_month,\n\n        mae_inr: rupees(\n          average(result.errorTotal, result.tests.length)\n        ),\n\n        interval_test_count: scored.length,\n        interval_hit_count: hits,\n        interval_coverage:\n          scored.length ? hits / scored.length : null,\n\n        mean_interval_score_inr: scored.length\n          ? rupees(\n              average(\n                sum(scored.map(\n                  test => paise(test.interval_score_inr)\n                )),\n                scored.length\n              )\n            )\n          : null,\n      };\n    }),\n\n    backtest_results: results.flatMap(result => result.tests),\n    forecast_candidate: candidate,\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -96
+      ],
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "Forecast + Evaluate"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT gpay_synthetic_b.save_monthly_review(\n    $1::text,\n    $2::jsonb\n) AS result;",
+        "options": {
+          "queryReplacement": "={{ [\n  'gpay_b:' + $workflow.id + ':' + $execution.id,\n  JSON.stringify($json)\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1360,
+        -96
+      ],
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "Save Analytical"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT gpay_synthetic_b.save_monthly_review(\n    $1::text,\n    $2::jsonb\n) AS result;",
+        "options": {
+          "queryReplacement": "={{ [\n  'gpay_b:' + $workflow.id + ':' + $execution.id,\n  JSON.stringify({\n    ...$json,\n    review_status: 'SKIPPED',\n    skip_reason: $json.readiness_reason || 'A_NOT_READY'\n  })\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        720,
+        144
+      ],
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "Record Skipped Run"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        336,
+        320
+      ],
+      "id": "00000000-0000-4000-8000-000000000009",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO gpay_synthetic_b.analytics_runs (\n    run_id,\n    status,\n    completed_at,\n    reason,\n    details\n)\nVALUES (\n    $1::text,\n    'FAILED',\n    CURRENT_TIMESTAMP,\n    'N8N_WORKFLOW_ERROR',\n    $2::jsonb\n)\nON CONFLICT (run_id) DO NOTHING\nRETURNING run_id, status, reason;",
+        "options": {
+          "queryReplacement": "={{ (() => {\n  const event = $json;\n  const error = event.execution?.error || event.trigger?.error;\n\n  if (!event.workflow?.id || !error) {\n    throw new Error('Expected data from Error Trigger');\n  }\n\n  const failedId = event.execution?.id;\n\n  return [\n    'gpay_b:' + event.workflow.id + ':' +\n      (failedId || ('error_event:' + $execution.id)),\n    JSON.stringify({\n      failed_execution_id: failedId || null,\n      failed_node: event.execution?.lastNodeExecuted\n        || event.trigger?.error?.node?.name || null,\n      error_message: error.message || 'No error message supplied',\n      execution_url: event.execution?.url || null,\n      timestamp_basis: 'ERROR_RECORDED_AT'\n    })\n  ];\n})() }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        560,
+        320
+      ],
+      "id": "00000000-0000-4000-8000-000000000010",
+      "name": "Record Failed Run"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 22,
+              "triggerAtMinute": null
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        16,
+        0
+      ],
+      "id": "00000000-0000-4000-8000-000000000011",
+      "name": "Schedule Trigger"
+    }
+  ],
+  "connections": {
+    "Check A Readiness": {
+      "main": [
+        [
+          {
+            "node": "A Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A Ready?": {
+      "main": [
+        [
+          {
+            "node": "Read Monthly Cashflow",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Skipped Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Monthly Cashflow": {
+      "main": [
+        [
+          {
+            "node": "Build Monthly Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Monthly Review": {
+      "main": [
+        [
+          {
+            "node": "Forecast + Evaluate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forecast + Evaluate": {
+      "main": [
+        [
+          {
+            "node": "Save Analytical",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Analytical": {
+      "main": [
+        []
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Record Failed Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Check A Readiness",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "name": "GPay Workflow B - Synthetic Sandbox Reference (NOT RUNNABLE AS-IS)"
+}
