@@ -67,6 +67,14 @@ The original project has n8n Workflow A and Workflow B. Their **sanitized, inact
 
 ## Power BI dashboard: three-page design
 
+These **privacy-safe schematic previews** describe the layout of the real three-page dashboard but show **no original payment amounts, counterparties, or data**. They are not exact screenshots or working Power BI reports.
+
+![Cashflow overview schematic](assets/dashboard_previews/01_cashflow_overview_SYNTHETIC.svg)
+
+[Cashflow overview](assets/dashboard_previews/01_cashflow_overview_SYNTHETIC.svg) · [Behaviour & drivers](assets/dashboard_previews/02_behaviour_drivers_SYNTHETIC.svg) · [Forecast & risk](assets/dashboard_previews/03_forecast_risk_SYNTHETIC.svg)
+
+
+
 The project dashboard has **Cashflow overview**, **Behaviour & drivers**, and **Forecast & risk** pages. The source screenshots were made from the owner's actual financial records, so their money figures and personal counterparties are **not published**. The supplied report archive contains the Power BI semantic-model source but not the complete editable visual definitions for those three pages.
 
 For a portfolio-safe explanation of every page and its KPIs, see [Power BI dashboard documentation](docs/power_bi.md). Only synthetic-data sample CSVs belong in this repo.
