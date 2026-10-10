@@ -1,8 +1,8 @@
 # GPay Spending Intelligence & Behavioral Analytics
 
-> **Public portfolio demo — 100% synthetic transactions.** No real personal payment statements or genuine UPI transaction IDs are included. Synthetic amounts are **not** the owner's real totals.
+> **Privacy-first portfolio demonstration — 100% synthetic transactions.** The original GPay transaction data is intentionally not published because it contains sensitive personal financial information, counterparties, and transaction identifiers. No real personal statements, real UPI IDs, or original monetary totals are included. This GitHub repository is currently **private**.
 
-End-to-end spending intelligence portfolio covering **ETL-style transaction ingestion**, **data quality**, **behavioral analysis**, **rolling forecast evaluation**, and **Power BI reporting**. The live project uses **n8n + JavaScript + PostgreSQL + Power BI**. This repository contains a **privacy-safe synthetic demonstration and Python/SQL validation utilities**; original n8n workflow exports are intentionally **not included until separately reviewed and sanitized**.
+End-to-end spending intelligence portfolio covering **ETL-style transaction ingestion**, **data quality**, **behavioral analysis**, **rolling forecast evaluation**, and **Power BI reporting**. The live project uses **n8n + JavaScript + PostgreSQL + Power BI**. This repository contains a **privacy-safe synthetic demonstration, Python/SQL validation utilities, and separately sanitized n8n workflow references**. The actual private transaction data and unmodified live exports are not published.
 
 ## What problem does it solve?
 
@@ -61,13 +61,13 @@ You can also import the sample CSVs to an **isolated** PostgreSQL schema using [
 - `data/quality_cases.csv`: 30 exact repeats, 5 conflicts, 4 rejected examples.
 - `data/raw_examples/`: illustrative two-row XLSX examples are provided in the separately downloadable local ZIP. They are deliberately not published until their parser mapping is independently verified.
 
-## Original n8n workflow exports
+## Sanitized n8n workflow references
 
-The real project uses n8n Workflow A and Workflow B, but their complete live exports were **not verified for safe public release**. This public starter deliberately does not invent or silently replace them. After sanitizing actual exports, put copies in `workflows/sanitized/` and update the status in [`workflows/README.md`](workflows/README.md). Inspect credentials, pasted tokens, Drive IDs, webhook URLs, source filenames, embedded sample data, and SQL literals before commit.
+The original project has n8n Workflow A and Workflow B. Their **sanitized, inactive reference exports** are provided under [`workflows/sanitized/`](workflows/sanitized/) after removing credential links, private Drive references, personal name lists, and instance identifiers. The unmodified live exports and genuine transaction data have **not** been published. These references retain architecture and logic but are **not plug-and-play**; they require synthetic test credentials, database functions, and verification. See [`workflows/README.md`](workflows/README.md).
 
 ## Privacy & honesty
 
-- Real transactions, account details, statement files, credentials, and DB backups **must never enter this public repository**.
+- Original real GPay transactions are **intentionally excluded for privacy**. Genuine payment statements, account details, counterparties, credentials, and database backups must never enter this repository, even while it is private.
 - Never upload the original local `.git/` history if private transactions were previously committed. Start from this clean new folder.
 - Data is fabricated; payment groups are inferred, not verified consumption. Personal transfers are included in **cash outflow**, not claimed to be merchant spending.
 - This is a portfolio prototype, **not a production banking platform**. There are no guarantees of bank-grade risk accuracy or statistically calibrated forecast coverage.
@@ -75,7 +75,7 @@ The real project uses n8n Workflow A and Workflow B, but their complete live exp
 
 ## Project status disclosure
 
-This starter is runnable as a *synthetic demonstration*. It is **not** a ready-to-execute copy of your production n8n workflows or Power BI `.pbix`. The original Workflow B persistence/holdout end-to-end verification and final Power BI publication should be documented separately once finished.
+This starter is runnable as a *synthetic demonstration*. The sanitized n8n JSON files are **reference-only**, not a ready-to-execute copy of the private live environment. A Power BI `.pbip` manifest has been included but its Report and SemanticModel folders are still missing, so a usable dashboard is **not yet published**. The original Workflow B persistence/holdout end-to-end verification and final Power BI report should be documented separately once finished.
 
 ## License
 
