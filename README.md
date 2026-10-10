@@ -65,6 +65,12 @@ You can also import the sample CSVs to an **isolated** PostgreSQL schema using [
 
 The original project has n8n Workflow A and Workflow B. Their **sanitized, inactive reference exports** are provided under [`workflows/sanitized/`](workflows/sanitized/) after removing credential links, private Drive references, personal name lists, and instance identifiers. The unmodified live exports and genuine transaction data have **not** been published. These references retain architecture and logic but are **not plug-and-play**; they require synthetic test credentials, database functions, and verification. See [`workflows/README.md`](workflows/README.md).
 
+## Power BI dashboard: three-page design
+
+The project dashboard has **Cashflow overview**, **Behaviour & drivers**, and **Forecast & risk** pages. The source screenshots were made from the owner's actual financial records, so their money figures and personal counterparties are **not published**. The supplied report archive contains the Power BI semantic-model source but not the complete editable visual definitions for those three pages.
+
+For a portfolio-safe explanation of every page and its KPIs, see [Power BI dashboard documentation](docs/power_bi.md). Only synthetic-data sample CSVs belong in this repo.
+
 ## Privacy & honesty
 
 - Original real GPay transactions are **intentionally excluded for privacy**. Genuine payment statements, account details, counterparties, credentials, and database backups must never enter this repository, even while it is private.
