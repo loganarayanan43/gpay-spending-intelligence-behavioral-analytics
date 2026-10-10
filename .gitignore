@@ -1,0 +1,26 @@
+# Private data and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
+*.backup
+*.pbix
+*.bak
+*.sqlite*
+*credentials*
+*secret*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+output/
+.venv/
+venv/
+.DS_Store
+data/private/
+data/real/
+data/original/
+exports/private/
