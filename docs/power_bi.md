@@ -1,23 +1,30 @@
-# Power BI — three-page dashboard story
+# Three-page Power BI dashboard — synthetic source and screenshots
 
-**Privacy:** The original Power BI screenshots contain real financial totals and identifiable counterparties. Those originals, their numerical values, and their cached personal data are deliberately not published. The three linked SVG images are newly authored **schematic diagrams**, not screenshots or exact reproductions.
+The original local dashboard uses private cashflow data. For this portfolio, we recreated its layouts using **fictional financial figures** from the synthetic datasets under `data/synthetic/`. The PNG previews are **rendered reproductions, not photographs of Power BI Desktop nor proof of successful app execution**.
 
 ## 01 Cashflow overview
-![Cashflow overview schematic](../assets/dashboard_previews/01_cashflow_overview_SYNTHETIC.svg)
+![Cashflow overview — synthetic](../assets/screenshots/01_cashflow_overview_synthetic.png)
 
-Purpose: how much money flowed out? Shows accepted Sent cash-outflow, transaction count, average payment, monthly trend versus the previous 3-month median, payment-group composition, category distribution, and monthly detail with coverage. Friend and family transfers are cash outflow, not necessarily consumption.
+Business question: **Where is money flowing out?** Track accepted Sent outflow, payment count, average payment, historical monthly totals, rolling 3-month median, categories and payment groups. Cash transfers must not automatically be described as discretionary spending.
 
 ## 02 Behaviour & drivers
-![Behaviour & drivers schematic](../assets/dashboard_previews/02_behaviour_drivers_SYNTHETIC.svg)
+![Behaviour and drivers — synthetic](../assets/screenshots/02_behaviour_drivers_synthetic.png)
 
-Purpose: why did a month change? Uses comparison to a prior-three-complete-month rolling median, a configurable review threshold, month-over-month category movement, and review-oriented driver tables. An unusual month is a signal to investigate, not a finding of fraud or permanent behavioural change.
+Business question: **Why did the pattern change?** Review deviations against previous three complete months, month-over-month category differences and selected drivers. Use review flags as prompts for human investigation, not fraud allegations or proof of structural change.
 
 ## 03 Forecast & risk
-![Forecast & risk schematic](../assets/dashboard_previews/03_forecast_risk_SYNTHETIC.svg)
+![Forecast and risk — synthetic](../assets/screenshots/03_forecast_risk_synthetic.png)
 
-Purpose: how reliable are forecasts? Evaluates LAST_MONTH, AVERAGE_3, and SES_030 on comparable historical periods; displays forecast MAE and a separate August 2026 holdout. A forecast must be saved before using the holdout's actual observations. Experimental interval bounds are not guaranteed coverage.
+Business question: **What may happen and how trustworthy is the estimate?** Compare LAST_MONTH, AVERAGE_3 and SES_030 across common historical backtest periods. Keep an August 2026 holdout separate from history used to build the forecast. The forecast interval is experimental.
 
-## Technical status
-The checked-in `.pbip` and Report metadata do **not** contain all three pages' original editable visual definitions. A source SemanticModel archive exists in the conversation, but its PostgreSQL connections point to a live local database, and its cache and local-settings files are excluded for privacy. **A complete synthetic-only working Power BI project is still pending.**
+## Editable Power BI source package
 
-All transaction CSVs provided in this repository are synthetic. The visuals documented here describe the real dashboard's analytical *design*; the preview images do not reproduce its real financial figures.
+[**Download: GPay_Dashboard_3Page_Synthetic_Project.zip**](../powerbi/GPay_Dashboard_3Page_Synthetic_Project.zip)
+
+The archive is based on the newly supplied complete `.pbip` export: **3 real page definitions, 69 editable visual JSON definitions, existing DAX measures and relationships**. We replaced the five PostgreSQL-based imported tables with in-memory Power Query M `#table` sources generated from fictional synthetic monthly, category, forecast, model-performance, and counterparty data. This removes live database dependencies while retaining the report's conceptual structure.
+
+**Verification status:** ZIP members, JSON, structure and absence of original PostgreSQL connection strings and identifiable counterparty names have been checked. **Power BI Desktop opening, DAX refresh and full three-page visual fidelity have not been tested** here. Treat this as an editable portable demo with validation pending, not a verified production-ready PBIP.
+
+The older, separately uploaded `powerbi/GPay_Dashboard.Report/` metadata directory is an incomplete earlier reference. Use the ZIP linked above for the three-page project.
+
+The original private screenshots are intentionally excluded because they expose personal payees and real amounts.

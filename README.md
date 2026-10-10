@@ -23,7 +23,7 @@ flowchart LR
 
 - **Workflow A (ETL):** parse statements, standardize dates, validate mandatory fields, classify with deterministic rules, deduplicate by UPI transaction ID, isolate conflicts and rejected records, reconcile outcomes, save canonical transactions.
 - **Workflow B (analytics ETL):** check A readiness, read trusted `ACCEPTED` `Sent` payments, compute monthly/category metrics, compare baselines, detect changes, backtest three simple methods, issue an August holdout, later evaluate against unseen actuals.
-- **Power BI:** (1) Spending Intelligence, (2) Behavior Change & Root Cause, (3) Forecast, Performance & Risk. Only modeled outputs should feed the final report.
+- **Power BI:** (1) Cashflow overview, (2) Behaviour & drivers, (3) Forecast & risk. A three-page editable-source bundle is available with embedded synthetic sample data; Power BI Desktop opening has not been independently tested. Only modeled outputs should feed the final report.
 
 Read [architecture](docs/architecture.md), [dataset dictionary](docs/data_dictionary.md), [analytics methodology](docs/methodology.md), and [Power BI plan](docs/power_bi.md).
 
@@ -65,19 +65,31 @@ You can also import the sample CSVs to an **isolated** PostgreSQL schema using [
 
 The original project has n8n Workflow A and Workflow B. Their **sanitized, inactive reference exports** are provided under [`workflows/sanitized/`](workflows/sanitized/) after removing credential links, private Drive references, personal name lists, and instance identifiers. The unmodified live exports and genuine transaction data have **not** been published. These references retain architecture and logic but are **not plug-and-play**; they require synthetic test credentials, database functions, and verification. See [`workflows/README.md`](workflows/README.md).
 
-## Power BI dashboard: three-page design
+## Power BI dashboard — three pages
 
-These **privacy-safe schematic previews** describe the layout of the real three-page dashboard but show **no original payment amounts, counterparties, or data**. They are not exact screenshots or working Power BI reports.
+The dashboard originally visualized private transactions. **All three previews below are newly rendered images made exclusively from the repository's synthetic datasets**, following the real report's layout. The original screenshots, real amounts and personal payee names are not shared.
 
-![Cashflow overview schematic](assets/dashboard_previews/01_cashflow_overview_SYNTHETIC.svg)
+### 01 — Cashflow overview
 
-[Cashflow overview](assets/dashboard_previews/01_cashflow_overview_SYNTHETIC.svg) · [Behaviour & drivers](assets/dashboard_previews/02_behaviour_drivers_SYNTHETIC.svg) · [Forecast & risk](assets/dashboard_previews/03_forecast_risk_SYNTHETIC.svg)
+![Power BI Cashflow Overview — synthetic data screenshot](assets/screenshots/01_cashflow_overview_synthetic.png)
 
+Compare cash outflow, payment counts and monthly baseline, with payment-group and category breakdowns.
 
+### 02 — Behaviour & drivers
 
-The project dashboard has **Cashflow overview**, **Behaviour & drivers**, and **Forecast & risk** pages. The source screenshots were made from the owner's actual financial records, so their money figures and personal counterparties are **not published**. The supplied report archive contains the Power BI semantic-model source but not the complete editable visual definitions for those three pages.
+![Power BI Behaviour & Drivers — synthetic data screenshot](assets/screenshots/02_behaviour_drivers_synthetic.png)
 
-For a portfolio-safe explanation of every page and its KPIs, see [Power BI dashboard documentation](docs/power_bi.md). Only synthetic-data sample CSVs belong in this repo.
+Investigate unusual month-to-month changes and category drivers, without treating a flag as fraud or definitive evidence of overspending.
+
+### 03 — Forecast & risk
+
+![Power BI Forecast & Risk — synthetic data screenshot](assets/screenshots/03_forecast_risk_synthetic.png)
+
+Review saved historical backtests, method comparisons and an isolated August 2026 holdout forecast.
+
+**Editable Power BI project:** [Download the 3-page synthetic PBIP bundle](powerbi/GPay_Dashboard_3Page_Synthetic_Project.zip). It includes **three report pages, 69 visual JSON definitions, and the DAX semantic model**. All five original PostgreSQL import queries were replaced by **embedded, fictional Power Query sample tables**. This is a portable source bundle; **it has not been opened and validated in Power BI Desktop**, so minor model or visual adjustments may be needed.
+
+See [Power BI documentation](docs/power_bi.md) and [Power BI source-package instructions](powerbi/README.md). The ZIP does not contain genuine payment records, live database connections or local credential files.
 
 ## Prescriptive analysis — what should happen next?
 
