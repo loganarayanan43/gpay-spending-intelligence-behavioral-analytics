@@ -79,6 +79,16 @@ The project dashboard has **Cashflow overview**, **Behaviour & drivers**, and **
 
 For a portfolio-safe explanation of every page and its KPIs, see [Power BI dashboard documentation](docs/power_bi.md). Only synthetic-data sample CSVs belong in this repo.
 
+## Prescriptive analysis — what should happen next?
+
+**The main recommendation isn't to cut the biggest number on the chart. It's to understand what that number actually represents.** In the fictional 15-month dataset, 40.1% of recorded outflow is friends-and-family transfers, which cannot automatically be treated as discretionary spending. Before setting a savings target, I would separate verified consumption from transfers and review payments whose purpose is unresolved.
+
+Two patterns deserve a closer look: a concentrated retail spike in October 2025 and the recent rise in food-and-dining payments from May to July 2026. Instead of assuming either represents waste, I would **investigate the drivers, test modest controls where appropriate, and measure whether behaviour changes**. The August forecast is useful for planning but cannot establish financial distress without a user-defined budget.
+
+**[Read the full, evidence-based prescriptive analysis →](docs/prescriptive_analysis.md)**
+
+*These are analyst recommendations based on 100% synthetic data — not validated savings, real personal financial advice, or actions already deployed in the n8n workflows.*
+
 ## Privacy & honesty
 
 - Original real GPay transactions are **intentionally excluded for privacy**. Genuine payment statements, account details, counterparties, credentials, and database backups must never enter this repository, even while it is private.
