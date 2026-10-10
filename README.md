@@ -1,0 +1,82 @@
+# GPay Spending Intelligence & Behavioral Analytics
+
+> **Public portfolio demo — 100% synthetic transactions.** No real personal payment statements or genuine UPI transaction IDs are included. Synthetic amounts are **not** the owner's real totals.
+
+End-to-end spending intelligence portfolio covering **ETL-style transaction ingestion**, **data quality**, **behavioral analysis**, **rolling forecast evaluation**, and **Power BI reporting**. The live project uses **n8n + JavaScript + PostgreSQL + Power BI**. This repository contains a **privacy-safe synthetic demonstration and Python/SQL validation utilities**; original n8n workflow exports are intentionally **not included until separately reviewed and sanitized**.
+
+## What problem does it solve?
+
+Raw statement files have inconsistent layouts, duplicate occurrences, disputed duplicates, and ambiguous transaction purposes. The architecture separates trustworthy canonical payments (Workflow A) from downstream monthly and forecasting analysis (Workflow B).
+
+## Architecture
+
+```mermaid
+flowchart LR
+ S["Synthetic XLSX statement examples"] --> A["Workflow A: parse / validate / classify / deduplicate"]
+ A --> Q{Data quality gate}
+ Q -->|Accepted| DB[(PostgreSQL trusted transactions)]
+ Q -->|Rejected or conflict| QA[(Quality review)]
+ DB --> B["Workflow B: monthly behavior / changes / forecasts"]
+ B --> M[(PostgreSQL analytics tables)]
+ M --> P["Power BI: 3 advanced report pages"]
+```
+
+- **Workflow A (ETL):** parse statements, standardize dates, validate mandatory fields, classify with deterministic rules, deduplicate by UPI transaction ID, isolate conflicts and rejected records, reconcile outcomes, save canonical transactions.
+- **Workflow B (analytics ETL):** check A readiness, read trusted `ACCEPTED` `Sent` payments, compute monthly/category metrics, compare baselines, detect changes, backtest three simple methods, issue an August holdout, later evaluate against unseen actuals.
+- **Power BI:** (1) Spending Intelligence, (2) Behavior Change & Root Cause, (3) Forecast, Performance & Risk. Only modeled outputs should feed the final report.
+
+Read [architecture](docs/architecture.md), [dataset dictionary](docs/data_dictionary.md), [analytics methodology](docs/methodology.md), and [Power BI plan](docs/power_bi.md).
+
+## Synthetic demo summary
+
+| Segment | Transaction rows | Outgoing | Incoming | Coverage |
+|---|---:|---:|---:|---|
+| Historical sample | 1,345 | 1,007 | 338 | May 2025–July 2026 |
+| August holdout (separate) | 111 | 85 | 26 | August 2026 |
+
+Fake UPI IDs are 12 digits and all sources carry `SYNTH_` identifiers. Dataset includes intentional repeat occurrences, conflict examples, invalid rows, a one-time purchase spike, a sustained food-purchase uplift, and recurring payment patterns.
+
+**Important:** the synthetic dataset matches the *historical row-count profile*, but **not** the original real-world monetary totals, merchant distribution, category rules, or model winner. Synthetic demo forecast results do not represent real predictions.
+
+## Get started (safe, no n8n installation needed)
+
+```bash
+python -m unittest discover -s tests -v
+python -m src.validate --history data/synthetic/transactions_history.csv --august data/holdout/transactions_august.csv
+python -m src.forecast --monthly data/synthetic/monthly_expected.csv
+python -m src.build_marts --history data/synthetic/transactions_history.csv --output-dir output
+```
+
+Python >=3.10, standard library only. The last command builds monthly and category aggregation files. The `output/` directory is Git-ignored.
+
+You can also import the sample CSVs to an **isolated** PostgreSQL schema using [`sql/001_synthetic_demo.sql`](sql/001_synthetic_demo.sql) and CSV import instructions in [`docs/local_setup.md`](docs/local_setup.md).
+
+## Demonstration data locations
+
+- `data/synthetic/transactions_history.csv`: synthetic accepted transactions through July 2026.
+- `data/holdout/transactions_august.csv`: August held separately for holdout evaluation.
+- `data/synthetic/monthly_expected.csv`, `category_monthly.csv`: reconciliation references.
+- `data/synthetic/forecast_backtests_36.csv`: **synthetic example backtests**; these are not official saved runs from the live Workflow B.
+- `data/synthetic/august_holdout_prediction.csv`: separate August forecast trained only on earlier synthetic history; deliberately leaves actual blank.
+- `data/quality_cases.csv`: 30 exact repeats, 5 conflicts, 4 rejected examples.
+- `data/raw_examples/`: illustrative two-row XLSX examples are provided in the separately downloadable local ZIP. They are deliberately not published until their parser mapping is independently verified.
+
+## Original n8n workflow exports
+
+The real project uses n8n Workflow A and Workflow B, but their complete live exports were **not verified for safe public release**. This public starter deliberately does not invent or silently replace them. After sanitizing actual exports, put copies in `workflows/sanitized/` and update the status in [`workflows/README.md`](workflows/README.md). Inspect credentials, pasted tokens, Drive IDs, webhook URLs, source filenames, embedded sample data, and SQL literals before commit.
+
+## Privacy & honesty
+
+- Real transactions, account details, statement files, credentials, and DB backups **must never enter this public repository**.
+- Never upload the original local `.git/` history if private transactions were previously committed. Start from this clean new folder.
+- Data is fabricated; payment groups are inferred, not verified consumption. Personal transfers are included in **cash outflow**, not claimed to be merchant spending.
+- This is a portfolio prototype, **not a production banking platform**. There are no guarantees of bank-grade risk accuracy or statistically calibrated forecast coverage.
+- See the mandatory [pre-publication checklist](docs/security_checklist.md).
+
+## Project status disclosure
+
+This starter is runnable as a *synthetic demonstration*. It is **not** a ready-to-execute copy of your production n8n workflows or Power BI `.pbix`. The original Workflow B persistence/holdout end-to-end verification and final Power BI publication should be documented separately once finished.
+
+## License
+
+MIT license covers this repository's code and documentation; sample financial records are fictional.
