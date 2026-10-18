@@ -12,3 +12,5 @@ jobs:
           python-version: '3.11'
       - run: python -m unittest discover -s tests -v
       - run: python -m src.validate --history data/synthetic/transactions_history.csv --august data/holdout/transactions_august.csv
+      - run: python -m src.forecast --monthly data/synthetic/monthly_expected.csv
+      - run: python -m src.build_marts --history data/synthetic/transactions_history.csv --output-dir output
